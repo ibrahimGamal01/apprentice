@@ -1,0 +1,32 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, python: "3.9"}
+          - {os: ubuntu-latest, python: "3.14"}
+          - {os: macos-latest, python: "3.14"}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: npm install -g @openai/codex && codex --version
+      - name: Tests, with the privacy lock on the real Codex
+        run: python -m unittest discover -s tests -v
+      - name: The computer check runs and stops where Codex isn't signed in
+        run: |
+          ./apprentice doctor | tee doctor.txt
+          grep -q "FIX   Signed in to Codex" doctor.txt
+          grep -q "ok    The model that sorts your sessions can't open your files" doctor.txt
+      - name: The release zip builds
+        run: python tools/make_release.py
