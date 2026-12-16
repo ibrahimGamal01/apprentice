@@ -41,7 +41,7 @@ cd apprentice
 
 No git? Download the zip from the [latest release](https://github.com/ibrahimGamal01/apprentice/releases/latest) and open Terminal in that folder. Put it somewhere it can stay, because you come back to it for the weekly refresh.
 
-It checks your computer first, then shows you exactly what it will read and send, with your own numbers, and waits for your yes. A minute or two later it lists your team. Nothing in your Codex has changed yet.
+It checks your computer, asks your first name, then shows you exactly what it will read and send, with your own numbers, and waits for your yes. A minute or two later it lists your team. Nothing in your Codex has changed yet.
 
 When you like what you see:
 
