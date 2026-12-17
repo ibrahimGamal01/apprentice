@@ -6,6 +6,7 @@ allowance at which every call refuses to start. The usage figure comes from Code
 """
 import json
 import os
+import selectors
 import shutil
 import subprocess
 import sys
@@ -17,8 +18,8 @@ from pathlib import Path
 # The Codex inside the ChatGPT app is kept current; a codex elsewhere on PATH can carry a stale model list.
 APP_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
 CODEX = os.environ.get("APPRENTICE_CODEX") or (APP_CODEX if os.path.exists(APP_CODEX) else shutil.which("codex") or "codex")
-# No model is hard-coded: models get retired (gpt-6.1-sol was, on 14 Dec 2026), so the account default is used
-# unless APPRENTICE_MODEL names one. The model that actually answered is read back from each run's log.
+# Use the account's current default unless APPRENTICE_MODEL names one.
+# The model that actually answered is read back from each run's log.
 MODEL = os.environ.get("APPRENTICE_MODEL", "")
 CAP = float(os.environ.get("APPRENTICE_MAX_WEEKLY_PCT", "80"))
 LOG = Path(os.environ.get("APPRENTICE_LLM_LOG", Path(tempfile.gettempdir()) / "apprentice-llm-log.jsonl"))
@@ -37,24 +38,32 @@ def _env(home=None) -> dict:
     return dict(os.environ, CODEX_HOME=home) if home else dict(os.environ)
 
 
-def _app_server(method: str, params=None):
+def _app_server(method: str, params=None, timeout=30):
     """One request to Codex's app server, the source of truth for this account's models and usage."""
     p = subprocess.Popen([CODEX, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, text=True, env=_env())
+                         stderr=subprocess.DEVNULL, env=_env())
     try:
         for msg in ({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "apprentice", "version": "0"}}},
                     {"jsonrpc": "2.0", "method": "initialized"},
                     {"jsonrpc": "2.0", "id": 2, "method": method, "params": params or {}}):
-            p.stdin.write(json.dumps(msg) + "\n")
+            p.stdin.write((json.dumps(msg) + "\n").encode())
             p.stdin.flush()
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            line = p.stdout.readline()
-            if not line:
-                return None
-            m = json.loads(line)
-            if m.get("id") == 2:
-                return m.get("result")
+        deadline, pending = time.monotonic() + timeout, b""
+        # readline can block forever, even when a deadline was checked before it.
+        with selectors.DefaultSelector() as ready:
+            ready.register(p.stdout, selectors.EVENT_READ)
+            while time.monotonic() < deadline:
+                if not ready.select(max(0, deadline - time.monotonic())):
+                    return None
+                chunk = os.read(p.stdout.fileno(), 65536)
+                if not chunk:
+                    return None
+                pending += chunk
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    m = json.loads(line)
+                    if m.get("id") == 2:
+                        return m.get("result")
     finally:
         p.kill()
         p.wait()
@@ -84,7 +93,9 @@ def weekly_used_pct(max_age=120.0):
             return _usage["pct"]
         try:
             result = _app_server("account/rateLimits/read") or {}
-            pct = result["rateLimits"]["primary"]["usedPercent"]
+            limits = result.get("rateLimits") or {}
+            pct = next((w["usedPercent"] for key in ("primary", "secondary")
+                        if isinstance(w := limits.get(key), dict) and w.get("windowDurationMins") == 7 * 24 * 60), None)
         except (OSError, ValueError, KeyError, TypeError):
             pct = None
         _usage.update(t=time.time(), pct=pct)
@@ -134,6 +145,9 @@ def work_rules(locked=()) -> dict:
 
 def files_are_closed(secret: Path) -> bool:
     """Prove it instead of assuming it: with the rules every sorting call runs under, a command can read its own folder and not `secret`."""
+    secret = secret.expanduser().resolve(strict=True)
+    if not secret.is_file():
+        raise ValueError("The privacy check needs an existing file outside its test folder")
     with tempfile.TemporaryDirectory() as box:
         (Path(box) / "own").write_text("own")
         run = lambda f: subprocess.run([CODEX, "sandbox"] + _permit(ASK_ONLY) + ["--", "/bin/cat", str(f)], cwd=box, env=_env(),

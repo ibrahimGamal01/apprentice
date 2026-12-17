@@ -1,5 +1,15 @@
 # Changes
 
+## 1.1.1, 17 December 2026
+
+- Editing a rule clears the old automatic matcher, so an approved rewording cannot keep enforcing the old wording.
+- Client scopes with similar names or non-Latin names keep separate rule files.
+- Preview builds use a separate folder and cannot be installed or overwrite the live folder.
+- Installation respects alternate Codex and Claude Code homes. Maintenance commands keep the chosen profile and installation path.
+- Claude export instructions load the folder's rules when opened from another project.
+- The privacy check resolves relative paths before testing access to an existing file.
+- Account checks stop waiting after their deadline, including incomplete responses. The budget check selects the actual weekly window.
+
 ## 1.1.0, 17 December 2026
 
 First public version.

@@ -27,6 +27,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -118,6 +119,10 @@ def cmd_build(p: Path, a) -> None:
     routing = json.loads(routing_file.read_text()) if routing_file.exists() else None
     # A preview shows what the folder would become if every waiting rule were approved. It is for the person to
     # look at during review, never for live work.
+    if a.preview and _setup(p).get("folder"):
+        live, out = Path(_setup(p)["folder"]).expanduser().resolve(), Path(a.out).expanduser().resolve()
+        if out == live or out in live.parents or live in out.parents:
+            raise ValueError("A preview must use a separate folder, outside your live folder")
     rules = select(p, "preview" if a.preview else "approved")
     m = build(p, Path(a.base), Path(a.out), rules, routing=routing, trust=trust(p), label="preview, not approved" if a.preview else "live")
     team_file = p / "awareness" / "team.json"
@@ -201,15 +206,17 @@ def cmd_install(p: Path, a) -> None:
     if not (a.folder or a.out):
         sys.exit("There is no team yet. Run ./apprentice organize first.")
     try:
-        r = install(Path(a.folder or a.out), a.runtime, a.home)
+        r = install(Path(a.folder or a.out), a.runtime, a.home, profile=p)
     except (FileExistsError, FileNotFoundError) as e:
         sys.exit(f"Not installed: {e}")
     app = {"codex": "Codex", "claude": "Claude Code"}[a.runtime]
     print(f"Your team is in {app}: {', '.join(r['agents'])}, and the manager you talk to.")
     if r["kept_their_instructions"]:
         print(f"Your own instructions in {r['manager']} are still there, unchanged, above the team's part.")
-    print(f"Open a new {app} session and ask for something the way you always do. To take it all out: ./apprentice uninstall"
-          + ("" if a.runtime == "codex" else f" --runtime {a.runtime}"))
+    undo = ["./apprentice", "uninstall", "--profile", str(p), "--runtime", a.runtime]
+    if a.home:
+        undo.extend(["--home", str(Path(a.home).expanduser().resolve())])
+    print(f"Open a new {app} session and ask for something the way you always do. To take it all out: " + shlex.join(undo))
 
 
 def cmd_uninstall(p: Path, a) -> None:
@@ -337,11 +344,13 @@ def main() -> None:
     ap.add_argument("--runtime", choices=["codex", "claude"], default="codex")
     ap.add_argument("--home", help="install: the Codex or Claude Code home to use instead of the usual one")
     a = ap.parse_args()
+    if a.preview and a.stage != "build":
+        ap.error("--preview is only available for build")
     p = profile_dir(a.profile)
     # setup.json in the profile names the folder to build on and the live folder, so commands need no paths.
     known = _setup(p)
     a.base = a.base or known.get("base")
-    a.out = a.out or known.get("folder")
+    a.out = a.out or (str(p / "preview-folder") if a.preview else known.get("folder"))
     if a.stage in ("distil", "prove", "knowme") and not agreed(p, _by_source(p), known.get("exclude", [])):
         sys.exit("This sends parts of your sessions to a model, so it needs your yes first: run ./apprentice organize.")
     needs = {"review": "awareness/rules.jsonl", "mirror": "mirror.json", "notice": "events.jsonl", "trust": "notices.jsonl"}.get(a.stage)

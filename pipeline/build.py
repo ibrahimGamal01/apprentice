@@ -12,7 +12,7 @@ import shutil
 import time
 from pathlib import Path
 
-from common import PRODUCT, read_jsonl
+from common import PRODUCT, read_jsonl, short_id
 
 SKILL_FOR = {
     "software and systems": "software", "design and web pages": "design", "images and video": "imaging-video",
@@ -142,6 +142,27 @@ def _append(path: Path, heading: str, lines: list) -> None:
     path.write_text(text.rstrip() + f"\n\n## {heading}\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _scope_files(scopes) -> dict:
+    slugs = {scope: re.sub(r"[^a-z0-9]+", "-", scope.lower()).strip("-") for scope in scopes}
+    counts = {}
+    for slug in slugs.values():
+        counts[slug] = counts.get(slug, 0) + 1
+    # Reserve simple names first, including ones that resemble another scope's hashed name.
+    used, files = set(slugs.values()), {}
+    for scope in sorted(slugs):
+        slug = slugs[scope]
+        if slug and counts[slug] == 1:
+            name = slug
+        else:
+            stem = f"{slug or 'other'}-{short_id(scope)}"
+            name, suffix = stem, 2
+            while name in used:
+                name, suffix = f"{stem}-{suffix}", suffix + 1
+        used.add(name)
+        files[scope] = f"{name}.md"
+    return files
+
+
 def build(profile: Path, base: Path, out: Path, rules: list, routing=None, trust=None, label="live") -> dict:
     # The output folder is replaced on every build, so it must never be, or sit inside, the folder it is built on.
     b, o = Path(base).resolve(), Path(out).resolve()
@@ -186,12 +207,12 @@ def build(profile: Path, base: Path, out: Path, rules: list, routing=None, trust
     by_scope = {}
     for r in scoped:
         by_scope.setdefault(r["scope"], []).append(r)
+    scope_files = _scope_files(by_scope)
     if by_scope:
         (out / "clients").mkdir(exist_ok=True)
         for scope, rs in by_scope.items():
-            slug = re.sub(r"[^a-z0-9]+", "-", scope.lower()).strip("-") or "other"
-            (out / "clients" / f"{slug}.md").write_text(f"# {scope}\n\nRead only when the request concerns {scope}.\n\n"
-                                                        + "\n".join(f"- {r['text']} ({r['why']})" for r in rs) + "\n", encoding="utf-8")
+            (out / "clients" / scope_files[scope]).write_text(f"# {scope}\n\nRead only when the request concerns {scope}.\n\n"
+                                                              + "\n".join(f"- {r['text']} ({r['why']})" for r in rs) + "\n", encoding="utf-8")
 
     routing = routing or {}
     (out / "team" / "routing.json").write_text(json.dumps(routing, indent=2), encoding="utf-8")
@@ -200,7 +221,8 @@ def build(profile: Path, base: Path, out: Path, rules: list, routing=None, trust
     if added:
         extra.append(f"Skills added by Apprentice: {', '.join('skills/' + a for a in added)}.")
     if by_scope:
-        extra.append("Project and client files in clients/: " + ", ".join(sorted(by_scope)) +
+        extra.append("Project and client files in clients/: " + ", ".join(
+            f"{scope} (clients/{scope_files[scope]})" for scope in sorted(by_scope)) +
                      ". When the request concerns one of them, read its file first; never apply one client's file to another's work.")
     if routing.get("kinds"):
         extra.append("Who does what, decided by tests on the person's own later work: " + "; ".join(

@@ -68,6 +68,8 @@ Apprentice also writes down the rules it thinks it sees in your corrections. Non
 ./apprentice install
 ```
 
+To inspect rules that are still waiting for approval, run `./apprentice build --preview`. It writes a separate preview folder; previews cannot be installed. Editing a rule removes its old automatic matcher, so the guide or checker uses the new wording instead.
+
 ## Once a week
 
 Your work changes, and the team should change with it. This reads your new sessions, updates the team and tells you who joined and who left. It never touches a rule you've already decided on.

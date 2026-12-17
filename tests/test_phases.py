@@ -1,11 +1,14 @@
 """Phases 1 to 4 without model calls: the model is replaced by fixed answers."""
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "pipeline"))
@@ -108,13 +111,16 @@ class Phase1(unittest.TestCase):
                                  ("r003", "Use euro", "proposed", ["c"])])
 
     def test_review_records_decisions_and_edits(self):
-        p = profile_with([], [], [rule("r001", "A"), rule("r002", "B"), rule("r003", "C")])
+        p = profile_with([], [], [rule("r001", "A", regex="old-a"), rule("r002", "B"), rule("r003", "C", regex="old-c")])
         out = review.decide(p, approve=["r001"], reject=["r002"], edits={"r003": "C, said better"})
         self.assertEqual(out, {"approved": 2, "rejected": 1, "still_waiting": 0})
         rules = {r["id"]: r for r in read_jsonl(p / "awareness" / "rules.jsonl")}
         self.assertEqual(rules["r003"]["text"], "C, said better")
+        self.assertIsNone(rules["r003"]["violation_regex"])
         log = list(read_jsonl(p / "awareness" / "decisions.jsonl"))
         self.assertEqual(len(log), 3)
+        review.decide(p, edits={"r001": "A"})
+        self.assertEqual(next(read_jsonl(p / "awareness" / "rules.jsonl"))["violation_regex"], "old-a")
         with self.assertRaises(KeyError):
             review.decide(p, approve=["r999"])
 
@@ -159,6 +165,35 @@ class Phase1(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build.build(Path("."), base, out, [])
         self.assertTrue((base / "AGENTS.md").exists())
+
+    def test_client_scope_names_never_overwrite_each_other(self):
+        scopes = ["Client X", "Client A", "Client-A", "Other", "العربية", "日本語", "!!!"]
+        rules = [rule(f"r{i}", f"Unique instruction {i}", scope=scope) for i, scope in enumerate(scopes)]
+        out = Path(mkdtemp()) / "folder"
+        build.build(Path("."), ROOT / "starter", out, rules)
+        first = {p.name: p.read_text() for p in (out / "clients").glob("*.md")}
+        self.assertEqual(len(first), len(scopes))
+        self.assertIn("client-x.md", first)
+        for i, scope in enumerate(scopes):
+            self.assertEqual(sum(scope in text and f"Unique instruction {i}" in text for text in first.values()), 1)
+        build.build(Path("."), ROOT / "starter", out, list(reversed(rules)))
+        self.assertEqual(first, {p.name: p.read_text() for p in (out / "clients").glob("*.md")})
+
+    def test_cli_preview_preserves_the_live_folder(self):
+        p = profile_with([], [], [rule("r001", "Approved one", status="approved"), rule("r002", "Waiting one")])
+        live = p / "live"
+        live.mkdir()
+        (live / "keep.txt").write_text("live version")
+        (p / "setup.json").write_text(json.dumps({"base": str(ROOT / "starter"), "folder": str(live)}))
+        command = [sys.executable, str(ROOT / "pipeline" / "apprentice.py"), "build", "--profile", str(p), "--preview"]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((live / "keep.txt").read_text(), "live version")
+        self.assertTrue((p / "preview-folder" / "apprentice.json").exists())
+        for out in (live, live / "nested", p):
+            refused = subprocess.run(command + ["--out", str(out)], capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual((live / "keep.txt").read_text(), "live version")
 
     def test_conflicting_rules_are_flagged(self):
         a = rule("r1", "Always include detailed source links for each claim")
@@ -276,6 +311,45 @@ class Budget(unittest.TestCase):
                 llm.guard("a test")
         finally:
             llm.weekly_used_pct = real
+
+    def test_weekly_budget_uses_the_weekly_window_in_either_slot(self):
+        weekly = {"usedPercent": 91, "windowDurationMins": 10080}
+        short = {"usedPercent": 12, "windowDurationMins": 300}
+        for limits in ({"primary": weekly}, {"primary": short, "secondary": weekly}):
+            with patch.object(llm, "_usage", {"t": 0.0, "pct": None}), patch.object(llm, "_app_server", return_value={"rateLimits": limits}):
+                self.assertEqual(llm.weekly_used_pct(0), 91)
+                with self.assertRaises(llm.BudgetStop):
+                    llm.guard("synthetic call")
+        with patch.object(llm, "_usage", {"t": 0.0, "pct": None}), patch.object(llm, "_app_server", return_value={"rateLimits": {"primary": short}}):
+            self.assertIsNone(llm.weekly_used_pct(0))
+
+    def test_app_server_timeout_covers_silence_and_partial_lines(self):
+        real = subprocess.Popen
+        for partial in (False, True):
+            code = ("import sys,time; " + ("sys.stdout.write('{'); sys.stdout.flush(); " if partial else "") + "time.sleep(60)")
+            with patch.object(llm.subprocess, "Popen", wraps=subprocess.Popen) as spawn:
+                spawn.side_effect = lambda command, **kw: real([sys.executable, "-c", code], **kw)
+                started = time.monotonic()
+                self.assertIsNone(llm._app_server("model/list", timeout=0.1))
+                self.assertLess(time.monotonic() - started, 3)
+
+    def test_relative_privacy_probe_checks_the_existing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret = Path(tmp) / "diary.txt"
+            secret.write_text("synthetic private text")
+            relative = Path(os.path.relpath(secret))
+            commands = []
+
+            real_run = subprocess.run
+            def probe(command, **kwargs):
+                commands.append(command)
+                return real_run(command[command.index("--") + 1:], **kwargs)
+
+            with patch.object(llm.subprocess, "run", side_effect=probe):
+                self.assertFalse(llm.files_are_closed(relative))
+            self.assertEqual(Path(commands[-1][-1]), secret.resolve())
+            with self.assertRaises(FileNotFoundError):
+                llm.files_are_closed(Path(tmp) / "missing")
 
 
 if __name__ == "__main__":

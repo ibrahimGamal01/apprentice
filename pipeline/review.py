@@ -67,6 +67,9 @@ def decide(profile: Path, approve=(), reject=(), edits=None, who="the person", r
         log.append({"rule": i, "decision": "rejected"})
     for i, text in edits.items():
         log.append({"rule": i, "decision": "edited and approved", "before": by_id[i]["text"], "after": text})
+        if text != by_id[i]["text"]:
+            # The matcher describes the previous wording, not the person's replacement.
+            by_id[i]["violation_regex"] = None
         by_id[i].update(text=text, status="approved", decided=today, edited=True)
     write_jsonl(path, rules)
     with open(profile / "awareness" / "decisions.jsonl", "a", encoding="utf-8") as fh:

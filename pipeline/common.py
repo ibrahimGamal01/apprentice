@@ -15,7 +15,7 @@ def profile_path(arg=None) -> Path:
     ~/.config/apprentice/profile, then ~/Apprentice/me. Creates nothing, so the hook can call it on every message."""
     if not arg and not os.environ.get("APPRENTICE_PROFILE") and POINTER.is_file():
         arg = POINTER.read_text(encoding="utf-8").strip()
-    return Path(arg or os.environ.get("APPRENTICE_PROFILE") or Path.home() / "Apprentice" / "me").expanduser()
+    return Path(arg or os.environ.get("APPRENTICE_PROFILE") or Path.home() / "Apprentice" / "me").expanduser().resolve()
 
 
 def profile_dir(arg=None) -> Path:

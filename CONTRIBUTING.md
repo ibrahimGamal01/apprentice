@@ -40,4 +40,4 @@ HOME=/tmp/sample ./apprentice organize --name Lina
 
 ## Making a release
 
-Raise `VERSION` and `CHANGELOG.md`, commit, then run `python3 tools/make_release.py`. It packs exactly the files git tracks, refuses if it finds personal data, and runs the tests from the unpacked zip. Use `--profile` and `--names` to also check for one person's own words and for names that shouldn't be there.
+From a Git checkout, raise `VERSION` and `CHANGELOG.md`, commit, then run `python3 tools/make_release.py`. It packs exactly the files git tracks, refuses if it finds personal data, and runs the tests from the unpacked zip. The release builder needs the checkout's Git file list; it is not a command for an extracted download. Use `--profile` and `--names` to also check for one person's own words and for names that shouldn't be there.

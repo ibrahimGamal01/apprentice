@@ -6,15 +6,17 @@ person already had stays as it was: their AGENTS.md text is kept around the bloc
 same name stops the install before anything is written.
 """
 import json
+import os
 import re
+import shlex
 import shutil
 import time
 from pathlib import Path
 
 START, END = "<!-- apprentice:start -->", "<!-- apprentice:end -->"
 BLOCK = re.compile(r"\n*" + re.escape(START) + r".*?" + re.escape(END) + r"\n*", re.S)
-RUNTIMES = {"codex": {"home": "~/.codex", "agents": ".codex/agents", "instructions": "AGENTS.md"},
-            "claude": {"home": "~/.claude", "agents": ".claude/agents", "instructions": "CLAUDE.md"}}
+RUNTIMES = {"codex": {"home": "~/.codex", "env": "CODEX_HOME", "agents": ".codex/agents", "instructions": "AGENTS.md"},
+            "claude": {"home": "~/.claude", "env": "CLAUDE_CONFIG_DIR", "agents": ".claude/agents", "instructions": "CLAUDE.md"}}
 RECORD = "apprentice-install.json"
 
 SKILL = """---
@@ -25,18 +27,23 @@ description: Organizes the person's AI work. Reads their past sessions, maps the
 1. To show the team or the work map, read {folder}/team/manager.md and {folder}/WORK-MAP.md and say it in plain words.
 2. To refresh the team from their newest sessions, ask them to open Terminal and run these, one at a time. You can't run them
    yourself: they need the person's own yes and a connection this session may not have.
-   "{product}/apprentice" evolve
-   "{product}/apprentice" install{flag}
-3. To take it all out again, they run: "{product}/apprentice" uninstall{flag}
+   {evolve_command}
+   {install_command}
+3. To take it all out again, they run: {uninstall_command}
 """
 
 
 def _home(runtime: str, home=None) -> Path:
-    return Path(home or RUNTIMES[runtime]["home"]).expanduser()
+    rt = RUNTIMES[runtime]
+    selected = home if home is not None else os.environ.get(rt["env"]) or rt["home"]
+    return Path(selected).expanduser().resolve()
 
 
-def install(folder: Path, runtime="codex", home=None) -> dict:
+def install(folder: Path, runtime="codex", home=None, profile: Path = None) -> dict:
     rt, home, folder = RUNTIMES[runtime], _home(runtime, home), Path(folder).resolve()
+    manifest = folder / "apprentice.json"
+    if manifest.exists() and json.loads(manifest.read_text(encoding="utf-8")).get("label") == "preview, not approved":
+        raise FileExistsError("this folder is a preview, not approved; run ./apprentice build without --preview before installing")
     source = folder / rt["agents"]
     files = sorted(source.glob("*.*")) if (folder / "team" / "manager.md").exists() else []
     if not files:
@@ -58,8 +65,12 @@ def install(folder: Path, runtime="codex", home=None) -> dict:
     for target, f in targets.items():
         shutil.copyfile(f, target)
     skill.parent.mkdir(parents=True, exist_ok=True)
-    skill.write_text(SKILL.format(folder=folder, product=Path(__file__).resolve().parent.parent,
-                                  flag="" if runtime == "codex" else f" --runtime {runtime}"), encoding="utf-8")
+    product = str(Path(__file__).resolve().parent.parent / "apprentice")
+    profile_args = ["--profile", str(Path(profile).expanduser().resolve())] if profile is not None else []
+    install_args = profile_args + ["--home", str(home)] + ([] if runtime == "codex" else ["--runtime", runtime])
+    skill.write_text(SKILL.format(folder=folder, evolve_command=shlex.join([product, "evolve"] + profile_args),
+                                  install_command=shlex.join([product, "install"] + install_args),
+                                  uninstall_command=shlex.join([product, "uninstall"] + install_args)), encoding="utf-8")
     page = home / rt["instructions"]
     before = page.read_text(encoding="utf-8") if page.exists() else ""
     original = old["original"] if "original" in old else (before if page.exists() else None)

@@ -7,6 +7,7 @@ to write it if any run of the person's own words could be found inside it.
 """
 import json
 import re
+import shlex
 from pathlib import Path
 
 from common import read_jsonl
@@ -23,10 +24,10 @@ def export(folder: Path, out: Path, person: str) -> dict:
 
     (out / "claude-code.md").write_text(
         f"Open {folder} in Claude Code. CLAUDE.md imports AGENTS.md, and .claude/agents holds the maker, checker and judge.\n"
-        f"To use it from another project, add it with: claude --add-dir {folder}\n", encoding="utf-8")
+        f"To load its instructions from another project, run: CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 claude --add-dir {shlex.quote(str(folder))}\n", encoding="utf-8")
     targets["claude-code"] = str(out / "claude-code.md")
 
-    (out / "codex.md").write_text(f"Run Codex with the folder as its working root: codex -C {folder}\nCodex reads AGENTS.md itself.\n",
+    (out / "codex.md").write_text(f"Run Codex with the folder as its working root: codex -C {shlex.quote(str(folder))}\nCodex reads AGENTS.md itself.\n",
                                   encoding="utf-8")
     targets["codex"] = str(out / "codex.md")
 

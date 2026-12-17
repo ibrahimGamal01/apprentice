@@ -2,11 +2,14 @@
 import contextlib
 import io
 import json
+import os
+import shlex
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,11 +93,16 @@ class Export(Temp):
     def test_foundry_gets_the_manager_and_everyone_it_calls(self):
         import export
         f = self.folder(("engineer", "writer"))
+        f = f.rename(self.dir / "Sara's work folder")
         export.export(f, self.dir / "out", "sara")
         agents = json.loads((self.dir / "out" / "foundry-agents.json").read_text())["agents"]
         self.assertEqual([a["name"] for a in agents], ["sara-checker", "sara-engineer", "sara-writer", "sara-manager"])
         self.assertEqual(agents[-1]["connected_agents"], ["sara-checker", "sara-engineer", "sara-writer"])
         self.assertIn("You are the writer", agents[2]["instructions"])
+        claude = (self.dir / "out" / "claude-code.md").read_text().split("run: ")[1].strip()
+        self.assertEqual(shlex.split(claude), ["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1", "claude", "--add-dir", str(f)])
+        codex = (self.dir / "out" / "codex.md").read_text().splitlines()[0].split("root: ")[1]
+        self.assertEqual(shlex.split(codex), ["codex", "-C", str(f)])
 
 
 class Install(Temp):
@@ -110,13 +118,15 @@ class Install(Temp):
         (self.home / "agents").mkdir()
         (self.home / "agents" / "mine.toml").write_text("name = 'mine'")
         before = {p.relative_to(self.home) for p in self.home.rglob("*") if p.is_file()}
-        r = install.install(self.folder(), home=self.home)
+        r = install.install(self.folder(), home=os.path.relpath(self.home))
         self.assertEqual(r["agents"], ["checker", "engineer"])
+        record = json.loads((self.home / install.RECORD).read_text())
+        self.assertTrue(all(Path(path).is_absolute() for path in record["files"]))
         self.assertIn("Always use tabs.", self.page.read_text())
         self.assertIn("# You are the manager", self.page.read_text())
-        install.install(self.folder(), home=self.home)  # twice must not double anything
+        install.install(self.folder(), home=self.home.resolve())  # refresh through an absolute path must find its own files
         self.assertEqual(self.page.read_text().count("# You are the manager"), 1)
-        install.uninstall(home=self.home)
+        install.uninstall(home=self.home.resolve())
         self.assertEqual(self.page.read_text(), theirs)
         self.assertEqual({p.relative_to(self.home) for p in self.home.rglob("*") if p.is_file()}, before)
 
@@ -143,6 +153,62 @@ class Install(Temp):
         install.install(self.folder(), "claude", self.home)
         self.assertTrue((self.home / "agents" / "engineer.md").read_text().startswith("---\nname: engineer\n"))
         self.assertIn("# You are the manager", (self.home / "CLAUDE.md").read_text())
+
+    def test_preview_cannot_create_or_change_an_installation(self):
+        import build
+        source, live, preview = self.folder(), self.dir / "live", self.dir / "preview"
+        build.build(self.dir, source, live, [])
+        build.build(self.dir, source, preview, [], label="preview, not approved")
+        for runtime in ("codex", "claude"):
+            for existing in (False, True):
+                with self.subTest(runtime=runtime, existing=existing):
+                    home = self.home / f"{runtime}-{existing}"
+                    if existing:
+                        install.install(live, runtime, home)
+                    before = {p.relative_to(home): p.read_bytes() if p.is_file() else None for p in home.rglob("*")}
+                    args = SimpleNamespace(folder=str(preview), out=None, runtime=runtime, home=home)
+                    with self.assertRaisesRegex(SystemExit, "Not installed: .*preview, not approved"):
+                        apprentice.cmd_install(self.dir, args)
+                    after = {p.relative_to(home): p.read_bytes() if p.is_file() else None for p in home.rglob("*")}
+                    self.assertEqual(before, after)
+                    self.assertEqual(home.exists(), existing)
+                    if existing:
+                        install.uninstall(runtime, home)
+                        self.assertFalse((home / install.RECORD).exists())
+
+    def test_native_runtime_homes_and_explicit_override(self):
+        homes = {"codex": self.dir / "Codex home", "claude": self.dir / "Claude home"}
+        env = {"CODEX_HOME": str(homes["codex"]), "CLAUDE_CONFIG_DIR": str(homes["claude"]), "HOME": str(self.dir)}
+        with mock.patch.dict("os.environ", env, clear=True):
+            for runtime, home in homes.items():
+                with self.subTest(runtime=runtime):
+                    result = install.install(self.folder(), runtime)
+                    self.assertEqual(result["home"], str(home.resolve()))
+                    self.assertTrue((home / install.RECORD).exists())
+                    self.assertEqual(install.uninstall(runtime)["home"], str(home.resolve()))
+                    result = install.install(self.folder(), runtime, self.home)
+                    self.assertEqual(result["home"], str(self.home.resolve()))
+                    self.assertFalse((home / install.RECORD).exists())
+                    install.uninstall(runtime, self.home)
+        with mock.patch.dict("os.environ", {"HOME": str(self.dir)}, clear=True):
+            self.assertEqual(install._home("codex"), (self.dir / ".codex").resolve())
+            self.assertEqual(install._home("claude"), (self.dir / ".claude").resolve())
+
+    def test_maintenance_commands_keep_the_selected_profile_and_home(self):
+        profile = self.dir / "Sara's profile"
+        home = self.dir / "Sara's runtime home"
+        for runtime in ("codex", "claude"):
+            with self.subTest(runtime=runtime):
+                install.install(self.folder(), runtime, home, profile=profile)
+                skill = (home / "skills" / "apprentice" / "SKILL.md").read_text()
+                commands = [line.strip() for line in skill.splitlines() if line.startswith("   ") and "apprentice" in line]
+                commands.append(skill.split("they run: ")[1].strip())
+                product = str(ROOT / "apprentice")
+                profile_args = ["--profile", str(profile.resolve())]
+                flags = profile_args + ["--home", str(home.resolve())] + ([] if runtime == "codex" else ["--runtime", runtime])
+                self.assertEqual([shlex.split(command) for command in commands], [
+                    [product, "evolve"] + profile_args, [product, "install"] + flags, [product, "uninstall"] + flags])
+                install.uninstall(runtime, home)
 
     def test_usage_reads_who_really_ran(self):
         d = self.home / "sessions" / "2026"
